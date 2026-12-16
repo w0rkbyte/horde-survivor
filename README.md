@@ -30,6 +30,11 @@ The production output is written to `dist/`. Vite uses relative asset paths so t
 
 ## Static deployment
 
+### GitHub Pages
+
+Push to `main` to build and deploy automatically. The live game is at
+<https://w0rkbyte.github.io/horde-survivor/>.
+
 ### Cloudflare Pages
 
 - Build command: `npm run build`
