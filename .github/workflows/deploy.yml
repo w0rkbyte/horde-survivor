@@ -41,6 +41,27 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
+          name: github-pages-${{ github.run_attempt }}
+      - name: Wait for Pages artifact indexing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_name="github-pages-${GITHUB_RUN_ATTEMPT}"
+          for attempt in $(seq 1 15); do
+            artifact_count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq "[.artifacts[] | select(.name == \"${artifact_name}\" and .expired == false)] | length")"
+            if [ "$artifact_count" -eq 1 ]; then
+              exit 0
+            fi
+            if [ "$artifact_count" -gt 1 ]; then
+              echo "::error::Multiple Pages artifacts named ${artifact_name} were found."
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "::error::Pages artifact ${artifact_name} was not visible after 30 seconds."
+          exit 1
       - name: Deploy site
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
