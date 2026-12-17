@@ -21,3 +21,13 @@ export function getMovementVector(input: MovementInput): MovementVector {
 
   return { x: x / length, y: y / length };
 }
+
+export function getCameraRelativeMovement(input: MovementInput, cameraYaw: number): MovementVector {
+  const direction = getMovementVector(input);
+  const cosine = Math.cos(cameraYaw);
+  const sine = Math.sin(cameraYaw);
+  return {
+    x: direction.x * cosine + direction.y * sine,
+    y: -direction.x * sine + direction.y * cosine,
+  };
+}

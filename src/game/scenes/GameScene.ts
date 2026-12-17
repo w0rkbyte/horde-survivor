@@ -2,8 +2,10 @@ import Phaser from "phaser";
 import { arenaConfig, gameBalance, gamePalette } from "../config/balance";
 import { Enemy } from "../entities/Enemy";
 import { ExperienceOrb } from "../entities/ExperienceOrb";
+import { HeartPickup } from "../entities/HeartPickup";
 import { Player, type PlayerInput } from "../entities/Player";
 import { Projectile } from "../entities/Projectile";
+import { ThreeWorldView } from "../entities/ThreeWorldView";
 import { AudioManager } from "../managers/AudioManager";
 import { SaveManager } from "../managers/SaveManager";
 import { applyUpgrade, chooseUpgrades } from "../systems/upgrades";
@@ -23,14 +25,9 @@ const enemyCompositions: readonly (readonly EnemyType[])[] = [
   ["runner", "brute", "spitter", "elite"],
 ];
 
-const playerAccent: Record<PlayerClass, number> = {
-  vanguard: gamePalette.gold,
-  ranger: gamePalette.blood,
-  mage: gamePalette.arcane,
-};
-
 export class GameScene extends Phaser.Scene {
   private player!: Player;
+  private world3d!: ThreeWorldView;
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private movementKeys!: {
     w: Phaser.Input.Keyboard.Key;
@@ -46,7 +43,7 @@ export class GameScene extends Phaser.Scene {
   private projectiles!: Phaser.Physics.Arcade.Group;
   private enemyProjectiles!: Phaser.Physics.Arcade.Group;
   private orbs!: Phaser.Physics.Arcade.Group;
-  private particles!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private hearts!: Phaser.Physics.Arcade.Group;
   private hud!: Phaser.GameObjects.Container;
   private hudButtons!: Phaser.GameObjects.Text[];
   private modal: Phaser.GameObjects.Container | null = null;
@@ -66,7 +63,10 @@ export class GameScene extends Phaser.Scene {
   private survivalMs = 0;
   private waveElapsedMs = 0;
   private spawnElapsedMs = 0;
+  private heartSpawnElapsedMs = 0;
   private nextShotAt = 0;
+  private pointerStartedInGame = false;
+  private pointerShotFired = false;
   private pendingUpgradeChoices = 0;
   private hudElapsedMs = 0;
 
@@ -78,11 +78,16 @@ export class GameScene extends Phaser.Scene {
     this.savedData = this.saveManager.load();
     this.audio.enabled = this.savedData.soundEnabled;
     this.physics.world.setBounds(0, 0, arenaConfig.width, arenaConfig.height);
-    this.createTextures();
-    this.drawArena();
     this.createPools();
 
     this.player = new Player(this, arenaConfig.width / 2, arenaConfig.height / 2, this.selectedClass);
+    this.world3d = new ThreeWorldView(this, this.player, {
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      enemyProjectiles: this.enemyProjectiles,
+      orbs: this.orbs,
+      hearts: this.hearts,
+    });
     this.cameras.main
       .setBounds(0, 0, arenaConfig.width, arenaConfig.height)
       .startFollow(this.player, true, 0.12, 0.12);
@@ -100,6 +105,8 @@ export class GameScene extends Phaser.Scene {
     keyboard.on("keydown", this.onKeyDown, this);
 
     this.createHud();
+    this.input.on(Phaser.Input.Events.POINTER_DOWN, this.onPointerDown, this);
+    this.input.on(Phaser.Input.Events.POINTER_UP, this.onPointerUp, this);
     this.physics.add.collider(this.enemies, this.enemies);
     this.physics.add.overlap(this.projectiles, this.enemies, (shot, target) => {
       this.onPlayerProjectileHit(shot, target);
@@ -110,6 +117,9 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.overlap(this.orbs, this.player, (_player, orb) => {
       this.collectOrb(orb);
     });
+    this.physics.add.overlap(this.hearts, this.player, (_player, heart) => {
+      this.collectHeart(heart);
+    });
     this.scale.on(Phaser.Scale.Events.RESIZE, this.onResize, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown, this);
     this.showMainMenu();
@@ -117,6 +127,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
+    this.world3d.update(delta);
     if (this.mode !== "playing") {
       return;
     }
@@ -125,16 +136,24 @@ export class GameScene extends Phaser.Scene {
     const input: PlayerInput = {
       left: this.cursors.left.isDown || this.movementKeys.a.isDown,
       right: this.cursors.right.isDown || this.movementKeys.d.isDown,
-      up: this.cursors.up.isDown || this.movementKeys.w.isDown,
+      up: this.cursors.up.isDown || this.movementKeys.w.isDown
+        || (this.input.activePointer.leftButtonDown() && this.input.activePointer.rightButtonDown()),
       down: this.cursors.down.isDown || this.movementKeys.s.isDown,
       dash: Phaser.Input.Keyboard.JustDown(this.dashKey),
     };
-    this.player.updateMovement(input, now);
-    this.updateAutoAttack(now);
+    this.player.updateMovement(input, now, this.world3d.getCameraYaw());
+    this.updateAim();
+    const pointer = this.input.activePointer;
+    if (this.pointerStartedInGame && pointer.leftButtonDown() && !pointer.rightButtonDown()
+      && !this.world3d.isCameraDragging()) {
+      const aimAngle = this.world3d.getAimAngle(pointer.x, pointer.y);
+      if (aimAngle !== null && this.performManualAttack(aimAngle, now)) this.pointerShotFired = true;
+    }
 
     this.survivalMs += delta;
     this.waveElapsedMs += delta;
     this.spawnElapsedMs += delta;
+    this.heartSpawnElapsedMs += delta;
     this.hudElapsedMs += delta;
     if (this.waveElapsedMs >= gameBalance.waves.durationMs) this.advanceWave();
 
@@ -146,203 +165,19 @@ export class GameScene extends Phaser.Scene {
       this.spawnElapsedMs -= spawnInterval;
       this.spawnEnemy(this.chooseEnemyType());
     }
+    if (this.heartSpawnElapsedMs >= gameBalance.pickups.heartSpawnIntervalMs) {
+      this.heartSpawnElapsedMs -= gameBalance.pickups.heartSpawnIntervalMs;
+      this.spawnHeartPickup();
+    }
 
     this.updateEnemies(now);
     this.updateProjectiles(now);
     this.updateOrbAttraction();
+    this.updateHeartPickups(now);
     if (this.hudElapsedMs >= 100) {
       this.hudElapsedMs %= 100;
       this.updateHud();
     }
-  }
-
-  private createTextures(): void {
-    for (const playerClass of ["vanguard", "ranger", "mage"] as const) {
-      this.createPlayerTexture(playerClass);
-    }
-    for (const enemyType of Object.keys(gameBalance.enemies) as EnemyType[]) {
-      this.createEnemyTexture(enemyType);
-    }
-    this.makeDiscTexture("orb", 18, gamePalette.gold, 0xf2d6a5, 2);
-    this.makeDiscTexture("spark", 8, 0xe9f9ff, 0xffffff, 0);
-    if (!this.textures.exists("projectile")) {
-      const shot = this.make.graphics({ x: 0, y: 0 });
-      shot.fillStyle(gamePalette.arcane, 1);
-      shot.fillRoundedRect(0, 0, 22, 8, 4);
-      shot.fillStyle(0xd8f7ff, 1);
-      shot.fillCircle(18, 4, 3);
-      shot.generateTexture("projectile", 22, 8);
-      shot.destroy();
-    }
-  }
-
-  private makeDiscTexture(key: string, size: number, color: number, stroke: number, lineWidth: number): void {
-    if (this.textures.exists(key)) return;
-    const graphics = this.make.graphics({ x: 0, y: 0 });
-    graphics.fillStyle(color, 1);
-    graphics.fillCircle(size / 2, size / 2, size / 2 - 1);
-    if (lineWidth > 0) {
-      graphics.lineStyle(lineWidth, stroke, 1);
-      graphics.strokeCircle(size / 2, size / 2, size / 2 - lineWidth / 2);
-    }
-    graphics.generateTexture(key, size, size);
-    graphics.destroy();
-  }
-
-  private createPlayerTexture(playerClass: PlayerClass): void {
-    const key = `player-${playerClass}`;
-    if (this.textures.exists(key)) return;
-    const graphics = this.make.graphics({ x: 0, y: 0 });
-    const accent = playerAccent[playerClass];
-    graphics.fillStyle(0x08090d, 0.62).fillEllipse(32, 49, 42, 13);
-    graphics.fillStyle(0x292630, 1).fillRoundedRect(16, 23, 32, 33, 12);
-    graphics.fillStyle(accent, 1).fillRoundedRect(20, 25, 24, 28, 9);
-    graphics.fillStyle(0x17171e, 1).fillCircle(32, 18, 11);
-    graphics.fillStyle(gamePalette.gold, 1).fillCircle(32, 18, 7);
-    graphics.fillStyle(0x17171e, 1).fillCircle(32, 19, 5);
-    graphics.fillStyle(0xd8c9b2, 1).fillCircle(29, 19, 1.4).fillCircle(35, 19, 1.4);
-    graphics.lineStyle(4, 0x292630, 1);
-    graphics.lineBetween(19, 31, 10, 40);
-    graphics.lineBetween(45, 31, 54, 40);
-
-    if (playerClass === "vanguard") {
-      graphics.fillStyle(gamePalette.gold, 1).fillRoundedRect(11, 34, 8, 13, 3);
-      graphics.lineStyle(5, 0xd7d1c9, 1);
-      graphics.lineBetween(45, 33, 58, 18);
-      graphics.lineStyle(3, gamePalette.gold, 1);
-      graphics.lineBetween(46, 28, 54, 36);
-      graphics.lineStyle(2, 0xffffff, 0.85);
-      graphics.lineBetween(49, 28, 59, 16);
-    } else if (playerClass === "ranger") {
-      graphics.lineStyle(4, gamePalette.gold, 1).arc(16, 31, 13, -1.2, 1.2, false);
-      graphics.lineStyle(2, 0xd8c9b2, 0.9);
-      graphics.lineBetween(19, 20, 19, 43);
-      graphics.lineStyle(3, 0x292630, 1);
-      graphics.lineBetween(44, 34, 57, 22);
-      graphics.fillStyle(gamePalette.blood, 1).fillCircle(54, 24, 3);
-    } else {
-      graphics.fillStyle(gamePalette.magic, 1).fillTriangle(17, 35, 32, 58, 47, 35);
-      graphics.lineStyle(4, 0x292630, 1).lineBetween(48, 38, 56, 12);
-      graphics.lineStyle(2, gamePalette.gold, 1).lineBetween(48, 38, 56, 12);
-      graphics.fillStyle(gamePalette.arcane, 1).fillCircle(57, 10, 5);
-      graphics.lineStyle(2, 0xa9eaff, 0.9).strokeCircle(57, 10, 8);
-    }
-
-    graphics.generateTexture(key, 64, 64);
-    graphics.destroy();
-  }
-
-  private createEnemyTexture(enemyType: EnemyType): void {
-    const key = `enemy-${enemyType}`;
-    if (this.textures.exists(key)) return;
-    const graphics = this.make.graphics({ x: 0, y: 0 });
-    const base = gameBalance.enemies[enemyType].color;
-    const accent = enemyType === "runner" ? gamePalette.gold
-      : enemyType === "spitter" ? gamePalette.arcane
-        : enemyType === "elite" ? gamePalette.magic
-          : enemyType === "brute" || enemyType === "boss" ? gamePalette.blood
-            : 0x718766;
-
-    graphics.fillStyle(0x08090d, 0.62).fillEllipse(32, 50, 42, 12);
-    graphics.lineStyle(5, 0x17171e, 1);
-    graphics.lineBetween(20, 33, 11, 45);
-    graphics.lineBetween(44, 33, 53, 45);
-    graphics.fillStyle(base, 1).fillRoundedRect(14, 22, 36, 31, enemyType === "boss" ? 7 : 12);
-    graphics.fillStyle(accent, 0.95).fillRoundedRect(19, 27, 26, 22, 8);
-    graphics.fillStyle(0x17171e, 1).fillCircle(32, 18, enemyType === "boss" ? 15 : 11);
-    graphics.fillStyle(base, 1).fillCircle(32, 18, enemyType === "boss" ? 11 : 8);
-    graphics.fillStyle(0xf1d8b7, 1).fillCircle(28, 19, 2).fillCircle(36, 19, 2);
-    graphics.lineStyle(3, gamePalette.ink, 1);
-    graphics.lineBetween(25, 25, 39, 25);
-
-    if (enemyType === "brute" || enemyType === "boss") {
-      graphics.fillStyle(gamePalette.ink, 1).fillTriangle(17, 29, 8, 17, 22, 21);
-      graphics.fillStyle(gamePalette.ink, 1).fillTriangle(47, 29, 56, 17, 42, 21);
-      graphics.lineStyle(4, gamePalette.gold, 0.9);
-      graphics.lineBetween(23, 36, 41, 36);
-    } else if (enemyType === "spitter") {
-      graphics.fillStyle(0xc5f4ff, 1).fillCircle(48, 21, 5);
-      graphics.lineStyle(2, gamePalette.arcane, 1).strokeCircle(48, 21, 8);
-    } else if (enemyType === "elite") {
-      graphics.lineStyle(3, gamePalette.gold, 1);
-      graphics.lineBetween(24, 9, 32, 2);
-      graphics.lineBetween(32, 2, 40, 9);
-      graphics.fillStyle(gamePalette.gold, 1).fillCircle(32, 8, 3);
-    } else if (enemyType === "runner") {
-      graphics.lineStyle(3, gamePalette.gold, 1);
-      graphics.lineBetween(20, 30, 8, 24);
-      graphics.lineBetween(44, 30, 56, 24);
-    } else {
-      graphics.lineStyle(2, 0xe4e7ca, 1);
-      graphics.lineBetween(27, 29, 32, 34);
-      graphics.lineBetween(37, 29, 32, 34);
-    }
-
-    graphics.generateTexture(key, 64, 64);
-    graphics.destroy();
-  }
-
-  private drawArena(): void {
-    if (!this.textures.exists("arena-background")) {
-      const graphics = this.make.graphics({ x: 0, y: 0 });
-      graphics.fillStyle(gamePalette.background, 1).fillRect(0, 0, arenaConfig.width, arenaConfig.height);
-
-      const tileSize = 112;
-      for (let row = 0, y = 0; y < arenaConfig.height; row += 1, y += 84) {
-        const offset = row % 2 === 0 ? 0 : tileSize / 2;
-        for (let x = -tileSize; x < arenaConfig.width; x += tileSize) {
-          const shade = (row * 13 + Math.floor((x + tileSize) / tileSize) * 7) % 4;
-          const color = shade === 0 ? 0x302d37 : shade === 1 ? 0x292630 : 0x25242d;
-          graphics.fillStyle(color, 1).fillRoundedRect(x + offset + 3, y + 3, tileSize - 6, 78, 5);
-          graphics.lineStyle(1, 0x111218, 0.5).strokeRoundedRect(x + offset + 3, y + 3, tileSize - 6, 78, 5);
-        }
-      }
-
-      const centerX = arenaConfig.width / 2;
-      const centerY = arenaConfig.height / 2;
-      graphics.fillStyle(0x111218, 0.7).fillCircle(centerX, centerY, 395);
-      graphics.lineStyle(10, gamePalette.magic, 0.55).strokeCircle(centerX, centerY, 370);
-      graphics.lineStyle(5, gamePalette.arcane, 0.65).strokeCircle(centerX, centerY, 330);
-      graphics.lineStyle(3, gamePalette.gold, 0.5).strokeCircle(centerX, centerY, 245);
-      graphics.lineStyle(2, gamePalette.arcane, 0.45).strokeCircle(centerX, centerY, 155);
-      graphics.lineStyle(3, gamePalette.magic, 0.7);
-      for (let index = 0; index < 12; index += 1) {
-        const angle = (Math.PI * 2 * index) / 12;
-        const inner = index % 2 === 0 ? 245 : 280;
-        const outer = 326;
-        graphics.lineBetween(
-          centerX + Math.cos(angle) * inner,
-          centerY + Math.sin(angle) * inner,
-          centerX + Math.cos(angle) * outer,
-          centerY + Math.sin(angle) * outer,
-        );
-      }
-      graphics.lineStyle(2, gamePalette.gold, 0.45);
-      graphics.strokeCircle(centerX, centerY, 90);
-      graphics.strokeCircle(centerX, centerY, 58);
-      graphics.lineBetween(centerX - 40, centerY, centerX + 40, centerY);
-      graphics.lineBetween(centerX, centerY - 40, centerX, centerY + 40);
-
-      const pillars = [
-        [150, 150], [arenaConfig.width - 150, 150],
-        [150, arenaConfig.height - 150], [arenaConfig.width - 150, arenaConfig.height - 150],
-        [centerX, 100], [centerX, arenaConfig.height - 100],
-      ];
-      for (const [x, y] of pillars) {
-        graphics.fillStyle(0x0b0c11, 0.7).fillRoundedRect(x - 53, y - 45, 106, 90, 12);
-        graphics.fillStyle(0x292630, 1).fillRoundedRect(x - 42, y - 42, 84, 84, 10);
-        graphics.lineStyle(4, gamePalette.arcane, 0.45).strokeRoundedRect(x - 33, y - 33, 66, 66, 8);
-        graphics.fillStyle(gamePalette.gold, 0.22).fillCircle(x, y, 34);
-        graphics.fillStyle(gamePalette.gold, 0.85).fillTriangle(x - 8, y + 12, x, y - 22, x + 8, y + 12);
-      }
-
-      graphics.lineStyle(12, gamePalette.ink, 0.95).strokeRect(8, 8, arenaConfig.width - 16, arenaConfig.height - 16);
-      graphics.lineStyle(3, gamePalette.arcane, 0.7).strokeRect(24, 24, arenaConfig.width - 48, arenaConfig.height - 48);
-      graphics.generateTexture("arena-background", arenaConfig.width, arenaConfig.height);
-      graphics.destroy();
-    }
-
-    this.add.image(0, 0, "arena-background").setOrigin(0).setDepth(-2);
   }
 
   private createPools(): void {
@@ -350,15 +185,7 @@ export class GameScene extends Phaser.Scene {
     this.projectiles = this.physics.add.group({ runChildUpdate: false });
     this.enemyProjectiles = this.physics.add.group({ runChildUpdate: false });
     this.orbs = this.physics.add.group({ runChildUpdate: false });
-    this.particles = this.add.particles(0, 0, "spark", {
-      speed: { min: 30, max: 180 },
-      scale: { start: 0.9, end: 0 },
-      lifespan: 360,
-      quantity: 8,
-      frequency: -1,
-      emitting: false,
-    });
-    this.particles.setDepth(4);
+    this.hearts = this.physics.add.group({ runChildUpdate: false });
   }
 
   private createHud(): void {
@@ -412,7 +239,7 @@ export class GameScene extends Phaser.Scene {
     this.mode = "menu";
     this.hud.setVisible(false);
     for (const button of this.hudButtons) button.setVisible(false);
-    this.showPanel("HORDE SURVIVOR", "Choose your survivor and enter the ritual arena.", 570, 620, (panel) => {
+    this.showPanel("HORDE SURVIVOR", "Choose your survivor and defend the ruined castle courtyard.", 570, 660, (panel) => {
       panel.add(this.makeText(0, -178, `BEST  ${this.formatTime(this.savedData.bestSurvivalSeconds)}     WAVE  ${this.savedData.highestWave}`, 15, "#c69b61"));
       const classes: readonly { id: PlayerClass; label: string; detail: string }[] = [
         { id: "vanguard", label: "VANGUARD · MELEE", detail: "Wide cleave · high health" },
@@ -429,6 +256,7 @@ export class GameScene extends Phaser.Scene {
           () => {
             this.selectedClass = choice.id;
             this.player.setClass(choice.id);
+            this.world3d.setPlayerClass(choice.id);
             this.showMainMenu();
           },
           490,
@@ -441,7 +269,13 @@ export class GameScene extends Phaser.Scene {
         this.showMainMenu();
       }, 190);
       this.addButton(panel, 0, 242, "FULLSCREEN", () => this.scale.toggleFullscreen(), 190);
-      panel.add(this.makeText(0, 290, "WASD / ARROWS MOVE  ·  AUTO ATTACK  ·  SHIFT DASH", 12, "#9fa2b2"));
+      panel.add(this.makeText(
+        0,
+        295,
+        "WASD / ARROWS MOVE & TURN · HOLD LEFT-CLICK TO FIRE · SHIFT DASH\nDRAG TO ORBIT; BOTH MOUSE BUTTONS MOVE FORWARD",
+        12,
+        "#9fa2b2",
+      ));
     });
   }
 
@@ -449,6 +283,7 @@ export class GameScene extends Phaser.Scene {
     this.audio.unlock();
     this.removeModal();
     this.player.setClass(this.selectedClass);
+    this.world3d.setPlayerClass(this.selectedClass);
     this.mode = "playing";
     this.hud.setVisible(true);
     for (const button of this.hudButtons) button.setVisible(true);
@@ -457,6 +292,7 @@ export class GameScene extends Phaser.Scene {
     this.survivalMs = 0;
     this.waveElapsedMs = 0;
     this.spawnElapsedMs = 0;
+    this.heartSpawnElapsedMs = 0;
     this.hudElapsedMs = 0;
     this.nextShotAt = 0;
     this.player.health = this.player.stats.maxHealth;
@@ -467,27 +303,55 @@ export class GameScene extends Phaser.Scene {
     this.updateHud();
   }
 
-  private updateAutoAttack(now: number): void {
-    const isVanguard = this.player.classType === "vanguard";
-    const targetRange = isVanguard
-      ? this.player.stats.meleeRange
-      : this.player.classType === "mage"
-        ? this.player.stats.chainRange
-        : (gameBalance.player.projectileSpeed * gameBalance.player.projectileLifetime) / 1000;
-    const target = this.findNearestEnemy(targetRange, isVanguard);
-    if (!target) return;
-    const angle = Phaser.Math.Angle.Between(this.player.x, this.player.y, target.x, target.y);
-    this.player.setRotation(angle);
-    if (now < this.nextShotAt) return;
+  private updateAim(): void {
+    const pointer = this.input.activePointer;
+    const angle = this.world3d.getAimAngle(pointer.x, pointer.y);
+    if (angle !== null) this.world3d.setFacingAngle(angle);
+  }
+
+  private onPointerDown(pointer: Phaser.Input.Pointer): void {
+    if (pointer.leftButtonDown() && !pointer.rightButtonDown()) this.pointerShotFired = false;
+    this.pointerStartedInGame = this.mode === "playing" && !this.isPointerOverHud(pointer);
+  }
+
+  private onPointerUp(pointer: Phaser.Input.Pointer): void {
+    const startedInGame = this.pointerStartedInGame;
+    const shotFiredDuringHold = this.pointerShotFired;
+    if (pointer.leftButtonReleased()) {
+      this.pointerStartedInGame = false;
+      this.pointerShotFired = false;
+    }
+    const cameraDragged = this.world3d.consumeCameraDrag();
+    if (!startedInGame || shotFiredDuringHold || !pointer.leftButtonReleased() || pointer.rightButtonDown() || cameraDragged
+      || this.mode !== "playing" || this.isPointerOverHud(pointer)) {
+      return;
+    }
+
+    const angle = this.world3d.getAimAngle(pointer.x, pointer.y);
+    if (angle !== null) this.performManualAttack(angle, this.time.now);
+  }
+
+  private isPointerOverHud(pointer: Phaser.Input.Pointer): boolean {
+    for (const button of this.hudButtons) {
+      if (!button.visible) continue;
+      if (Phaser.Geom.Rectangle.Contains(button.getBounds(), pointer.x, pointer.y)) return true;
+    }
+    return false;
+  }
+
+  private performManualAttack(angle: number, now: number): boolean {
+    this.world3d.setFacingAngle(angle);
+    if (now < this.nextShotAt) return false;
 
     this.nextShotAt = now + this.player.stats.attackInterval;
+    this.world3d.playAttack();
     if (this.player.classType === "vanguard") {
       this.performMeleeAttack(angle);
-      return;
+      return true;
     }
     if (this.player.classType === "mage") {
       this.performChainLightning(angle);
-      return;
+      return true;
     }
 
     const count = this.player.stats.projectileCount;
@@ -496,47 +360,22 @@ export class GameScene extends Phaser.Scene {
       const shotAngle = angle + (index - (count - 1) / 2) * spread;
       const critical = Math.random() < this.player.stats.criticalChance;
       const damage = this.player.stats.damage * (critical ? 2 : 1);
-      const shot = this.obtainProjectile(this.projectiles, "projectile");
+      const shot = this.obtainProjectile(this.projectiles);
       shot.fire(this.player.x, this.player.y, shotAngle, damage, now, critical);
     }
     this.audio.play(440, 0.035, 0.018);
-  }
-
-  private findNearestEnemy(maxDistance: number, includeEnemyRadius = false): Enemy | null {
-    let nearest: Enemy | null = null;
-    let nearestDistanceSquared = Number.POSITIVE_INFINITY;
-    const children = this.enemies.getChildren();
-    for (let index = 0; index < children.length; index += 1) {
-      const enemy = children[index];
-      if (!(enemy instanceof Enemy) || !enemy.active) continue;
-      const dx = enemy.x - this.player.x;
-      const dy = enemy.y - this.player.y;
-      const distanceSquared = dx * dx + dy * dy;
-      const enemyRange = maxDistance + (includeEnemyRadius ? gameBalance.enemies[enemy.type].radius : 0);
-      if (distanceSquared >= enemyRange * enemyRange || distanceSquared >= nearestDistanceSquared) continue;
-      nearest = enemy;
-      nearestDistanceSquared = distanceSquared;
-    }
-    return nearest;
+    return true;
   }
 
   private performMeleeAttack(angle: number): void {
     const range = this.player.stats.meleeRange;
-    const arc = this.add.graphics().setDepth(4);
-    arc.fillStyle(gamePalette.gold, 0.26);
-    arc.lineStyle(5, gamePalette.gold, 0.9);
-    arc.beginPath();
-    arc.moveTo(this.player.x, this.player.y);
-    const steps = 18;
-    for (let index = 0; index <= steps; index += 1) {
-      const direction = angle - gameBalance.player.meleeAngleRadians
-        + (gameBalance.player.meleeAngleRadians * 2 * index) / steps;
-      arc.lineTo(this.player.x + Math.cos(direction) * range, this.player.y + Math.sin(direction) * range);
-    }
-    arc.closePath();
-    arc.fillPath();
-    arc.strokePath();
-    this.tweens.add({ targets: arc, alpha: 0, duration: 150, onComplete: () => arc.destroy() });
+    this.world3d.playMeleeSlash(
+      this.player.x,
+      this.player.y,
+      angle,
+      range,
+      gameBalance.player.meleeAngleRadians,
+    );
 
     const children = this.enemies.getChildren();
     for (let index = 0; index < children.length; index += 1) {
@@ -591,45 +430,14 @@ export class GameScene extends Phaser.Scene {
       });
     }
 
-    const lightning = this.add.graphics().setDepth(5);
-    for (let link = 1; link < links.length; link += 1) {
-      this.drawLightningSegment(lightning, links[link - 1], links[link]);
-    }
-    this.tweens.add({ targets: lightning, alpha: 0, duration: 180, onComplete: () => lightning.destroy() });
+    this.world3d.playChainLightning(links);
     this.audio.play(740, 0.12, 0.045);
   }
 
-  private drawLightningSegment(
-    graphics: Phaser.GameObjects.Graphics,
-    start: { x: number; y: number },
-    end: { x: number; y: number },
-  ): void {
-    const points: { x: number; y: number }[] = [start];
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const length = Math.hypot(dx, dy) || 1;
-    for (let index = 1; index < 7; index += 1) {
-      const progress = index / 7;
-      const offset = (Math.random() - 0.5) * 28;
-      points.push({
-        x: start.x + dx * progress - (dy / length) * offset,
-        y: start.y + dy * progress + (dx / length) * offset,
-      });
-    }
-    points.push(end);
-    for (let pass = 0; pass < 2; pass += 1) {
-      graphics.lineStyle(pass === 0 ? 11 : 3, pass === 0 ? gamePalette.arcane : 0xe7fbff, pass === 0 ? 0.45 : 1);
-      for (let index = 1; index < points.length; index += 1) {
-        graphics.lineBetween(points[index - 1].x, points[index - 1].y, points[index].x, points[index].y);
-      }
-    }
-    this.particles.explode(4, end.x, end.y);
-  }
-
-  private obtainProjectile(group: Phaser.Physics.Arcade.Group, texture: string): Projectile {
+  private obtainProjectile(group: Phaser.Physics.Arcade.Group): Projectile {
     let projectile = group.getFirstDead(false) as Projectile | null;
     if (!projectile) {
-      projectile = new Projectile(this, texture);
+      projectile = new Projectile(this);
       group.add(projectile);
     }
     return projectile;
@@ -663,6 +471,54 @@ export class GameScene extends Phaser.Scene {
     enemy.spawn(type, position.x, position.y, this.wave, this.time.now);
   }
 
+  private spawnHeartPickup(): void {
+    let activeCount = 0;
+    const children = this.hearts.getChildren();
+    for (let index = 0; index < children.length; index += 1) {
+      const child = children[index];
+      if (child instanceof HeartPickup && child.active) activeCount += 1;
+    }
+    if (activeCount >= gameBalance.pickups.maxHearts) return;
+
+    const position = this.getHeartSpawnPosition();
+    if (!position) return;
+    let heart = this.hearts.getFirstDead(false) as HeartPickup | null;
+    if (!heart) {
+      heart = new HeartPickup(this);
+      this.hearts.add(heart);
+    }
+    heart.spawn(
+      position.x,
+      position.y,
+      this.player.stats.maxHealth * gameBalance.pickups.heartHealingFraction,
+      this.time.now + gameBalance.pickups.heartLifetimeMs,
+    );
+  }
+
+  private getHeartSpawnPosition(): Phaser.Math.Vector2 | null {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const distance = Phaser.Math.FloatBetween(
+        gameBalance.pickups.heartMinSpawnDistance,
+        gameBalance.pickups.heartMaxSpawnDistance,
+      );
+      const x = Phaser.Math.Clamp(this.player.x + Math.cos(angle) * distance, 70, arenaConfig.width - 70);
+      const y = Phaser.Math.Clamp(this.player.y + Math.sin(angle) * distance, 70, arenaConfig.height - 70);
+      if (Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y) >= gameBalance.pickups.heartMinSpawnDistance * 0.7) {
+        return new Phaser.Math.Vector2(x, y);
+      }
+    }
+    return null;
+  }
+
+  private updateHeartPickups(now: number): void {
+    const children = this.hearts.getChildren();
+    for (let index = 0; index < children.length; index += 1) {
+      const heart = children[index];
+      if (heart instanceof HeartPickup && heart.active && now >= heart.expiresAt) heart.deactivate();
+    }
+  }
+
   private getSpawnPosition(): Phaser.Math.Vector2 | null {
     const minDistance = gameBalance.waves.safeSpawnDistance;
     for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -692,9 +548,8 @@ export class GameScene extends Phaser.Scene {
       if (!attacked) continue;
       if (object.type === "spitter") {
         const angle = Phaser.Math.Angle.Between(object.x, object.y, this.player.x, this.player.y);
-        const shot = this.obtainProjectile(this.enemyProjectiles, "projectile");
+        const shot = this.obtainProjectile(this.enemyProjectiles);
         shot.fire(object.x, object.y, angle, object.damage, now, false, 340, 1700);
-        shot.setTint(0x87d9ff);
       } else {
         this.damagePlayer(object.damage);
       }
@@ -724,16 +579,36 @@ export class GameScene extends Phaser.Scene {
   private damageEnemy(enemy: Enemy, damage: number, critical: boolean): void {
     if (!enemy.active) return;
     enemy.health -= damage;
-    this.showFloatingText(
-      enemy.x,
-      enemy.y - 20,
-      `${Math.round(damage)}${critical ? "!" : ""}`,
-      critical ? "#f0d7a8" : "#e4e6ed",
+    const combat = gameBalance.combat;
+    const enemyHeight = Math.max(
+      58,
+      gameBalance.enemies[enemy.type].radius * (enemy.type === "boss" ? 3 : 2.7),
     );
-    enemy.setTint(0xffffff);
-    this.time.delayedCall(70, () => {
-      if (enemy.active) enemy.clearTint();
-    });
+    enemy.hitFlashUntil = this.time.now
+      + (critical ? combat.criticalHitFlashDurationMs : combat.hitFlashDurationMs);
+    enemy.hitScale = critical ? 1.28 : 1.14;
+    enemy.applyKnockbackFrom(
+      this.player.x,
+      this.player.y,
+      this.time.now,
+      critical ? combat.criticalKnockbackSpeed : combat.knockbackSpeed,
+      critical ? combat.criticalKnockbackDurationMs : combat.knockbackDurationMs,
+    );
+    this.world3d.showFloatingText(
+      enemy.x,
+      enemy.y,
+      enemyHeight + 20,
+      `${critical ? "CRIT! " : ""}${Math.round(damage)}`,
+      critical ? "#ffdc68" : "#f4f7ff",
+      critical,
+    );
+    this.world3d.spawnImpactBurst(
+      enemy.x,
+      enemy.y,
+      critical ? 0xffd36a : 0x9fe5ff,
+      critical ? combat.criticalHitParticles : combat.hitParticles,
+      enemyHeight * 0.52,
+    );
     if (enemy.health <= 0) this.killEnemy(enemy);
   }
 
@@ -745,9 +620,10 @@ export class GameScene extends Phaser.Scene {
 
   private damagePlayer(amount: number): void {
     if (!this.player.takeDamage(amount, this.time.now)) return;
-    this.cameras.main.shake(120, 0.006);
+    this.world3d.spawnImpactBurst(this.player.x, this.player.y, 0xa63e46, 14, 42);
+    this.world3d.shakeCamera(0.6);
     this.audio.play(115, 0.16, 0.06);
-    this.showFloatingText(this.player.x, this.player.y - 30, `-${Math.round(amount)}`, "#a63e46");
+    this.world3d.showFloatingText(this.player.x, this.player.y, 58, `-${Math.round(amount)}`, "#ff7180");
     if (this.player.health <= 0) this.endRun();
   }
 
@@ -757,7 +633,13 @@ export class GameScene extends Phaser.Scene {
     const reward = enemy.reward;
     this.player.kills += 1;
     this.kills += 1;
-    this.particles.explode(enemy.type === "boss" ? 36 : 10, x, y);
+    this.world3d.spawnImpactBurst(
+      x,
+      y,
+      enemy.type === "boss" ? 0xffb34f : 0xff8d62,
+      enemy.type === "boss" ? 48 : 22,
+      Math.max(30, gameBalance.enemies[enemy.type].radius * 1.8),
+    );
     this.audio.play(enemy.type === "boss" ? 180 : 260, 0.09, 0.035);
     const orb = this.obtainOrb();
     if (orb) orb.spawn(x, y, reward);
@@ -781,12 +663,26 @@ export class GameScene extends Phaser.Scene {
   private collectOrb(orbObject: PhysicsObject): void {
     if (!(orbObject instanceof ExperienceOrb) || !orbObject.active || this.mode !== "playing") return;
     const levels = this.player.addExperience(orbObject.value);
+    this.world3d.spawnImpactBurst(orbObject.x, orbObject.y, 0xf2d6a5, 6, 18);
     orbObject.deactivate();
     this.audio.play(700, 0.06, 0.025);
     if (levels > 0) {
       this.pendingUpgradeChoices += levels;
       this.showUpgradeSelection();
     }
+  }
+
+  private collectHeart(heartObject: PhysicsObject): void {
+    if (!(heartObject instanceof HeartPickup) || !heartObject.active || this.mode !== "playing") return;
+    const restored = this.player.restoreHealth(heartObject.healingAmount);
+    if (restored <= 0) return;
+
+    const { x, y } = heartObject;
+    heartObject.deactivate();
+    this.world3d.spawnImpactBurst(x, y, 0xff6381, 16, 36);
+    this.audio.play(880, 0.12, 0.04);
+    this.world3d.showFloatingText(x, y, 52, `+${Math.round(restored)} HP`, "#ff8299");
+    this.updateHud();
   }
 
   private showUpgradeSelection(): void {
@@ -827,7 +723,7 @@ export class GameScene extends Phaser.Scene {
   private pause(): void {
     this.mode = "paused";
     this.physics.world.pause();
-    this.showPanel("PAUSED", "Take a breath. The horde can wait.", 430, 330, (panel) => {
+    this.showPanel("PAUSED", "Take a breath. The horde can wait.", 430, 370, (panel) => {
       this.addButton(panel, 0, 15, "RESUME", () => this.resume(), 250);
       this.addButton(panel, 0, 82, this.audio.enabled ? "SOUND  ON" : "SOUND  OFF", () => {
         this.toggleSound();
@@ -954,23 +850,6 @@ export class GameScene extends Phaser.Scene {
     this.modalButtons = [];
   }
 
-  private showFloatingText(x: number, y: number, value: string, color: string): void {
-    const text = this.add.text(x, y, value, {
-      fontFamily: "Arial, sans-serif",
-      fontSize: "15px",
-      color,
-      stroke: "#111218",
-      strokeThickness: 3,
-    }).setOrigin(0.5).setDepth(10);
-    this.tweens.add({
-      targets: text,
-      y: y - 34,
-      alpha: 0,
-      duration: 520,
-      onComplete: () => text.destroy(),
-    });
-  }
-
   private showAnnouncement(message: string, color: string): void {
     const text = this.add.text(this.scale.width / 2, this.scale.height * 0.28, message, {
       fontFamily: "Arial, sans-serif",
@@ -1016,7 +895,10 @@ export class GameScene extends Phaser.Scene {
 
   private onShutdown(): void {
     this.scale.off(Phaser.Scale.Events.RESIZE, this.onResize, this);
+    this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onPointerDown, this);
+    this.input.off(Phaser.Input.Events.POINTER_UP, this.onPointerUp, this);
     this.input.keyboard?.off("keydown", this.onKeyDown, this);
+    this.world3d.dispose();
     this.audio.dispose();
   }
 

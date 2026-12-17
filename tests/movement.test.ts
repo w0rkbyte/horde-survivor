@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getMovementVector } from "../src/game/systems/movement";
+import { getCameraRelativeMovement, getMovementVector } from "../src/game/systems/movement";
 
 describe("getMovementVector", () => {
   it("normalizes diagonal input so it is not faster than straight movement", () => {
@@ -22,5 +22,24 @@ describe("getMovementVector", () => {
       x: 0,
       y: 0,
     });
+  });
+
+  it("maps forward movement to the camera's forward direction", () => {
+    const vector = getCameraRelativeMovement(
+      { left: false, right: false, up: true, down: false },
+      Math.PI / 2,
+    );
+
+    expect(vector.x).toBeCloseTo(-1);
+    expect(vector.y).toBeCloseTo(0);
+  });
+
+  it("keeps camera-relative diagonal speed normalized", () => {
+    const vector = getCameraRelativeMovement(
+      { left: false, right: true, up: true, down: false },
+      0.6,
+    );
+
+    expect(Math.hypot(vector.x, vector.y)).toBeCloseTo(1);
   });
 });

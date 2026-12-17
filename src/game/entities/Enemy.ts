@@ -11,9 +11,14 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
   attackCooldown = 1;
   reward = 1;
   nextAttackAt = 0;
+  knockbackUntil = 0;
+  hitFlashUntil = 0;
+  hitScale = 1;
+  private knockbackVelocityX = 0;
+  private knockbackVelocityY = 0;
 
   constructor(scene: Phaser.Scene) {
-    super(scene, -100, -100, "enemy-zombie");
+    super(scene, -100, -100, "__WHITE");
     scene.add.existing(this);
     scene.physics.add.existing(this);
     this.setActive(false).setVisible(false).setDepth(1);
@@ -33,13 +38,27 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.attackCooldown = config.cooldown;
     this.reward = config.reward;
     this.nextAttackAt = now + Phaser.Math.Between(250, 800);
-    this.enableBody(true, x, y, true, true);
-    this.setTexture(`enemy-${type}`).setScale(config.radius / 22).clearTint().setVelocity(0, 0);
+    this.knockbackUntil = 0;
+    this.hitFlashUntil = 0;
+    this.hitScale = 1;
+    this.enableBody(true, x, y, true, false);
+    this.setVisible(false).setVelocity(0, 0);
+    this.setScale(config.radius / 22);
+    this.setCircle(22, 10, 10);
     this.setMaxVelocity(this.speed);
   }
 
   pursue(target: Phaser.Physics.Arcade.Sprite, now: number): boolean {
     if (!this.active || !this.body) return false;
+    if (now < this.knockbackUntil) {
+      this.setVelocity(this.knockbackVelocityX, this.knockbackVelocityY);
+      return false;
+    }
+    if (this.knockbackUntil > 0) {
+      this.knockbackUntil = 0;
+      this.setMaxVelocity(this.speed);
+    }
+
     const distance = Phaser.Math.Distance.Between(this.x, this.y, target.x, target.y);
     if (this.type === "spitter" && distance < this.attackRange * 0.7) {
       this.setVelocity((this.x - target.x) * 0.8, (this.y - target.y) * 0.8);
@@ -54,6 +73,21 @@ export class Enemy extends Phaser.Physics.Arcade.Sprite {
       return true;
     }
     return false;
+  }
+
+  applyKnockbackFrom(sourceX: number, sourceY: number, now: number, speed: number, durationMs: number): void {
+    let offsetX = this.x - sourceX;
+    let offsetY = this.y - sourceY;
+    const distance = Math.hypot(offsetX, offsetY);
+    if (distance < 0.001) {
+      offsetX = 1;
+      offsetY = 0;
+    }
+    const magnitude = distance || 1;
+    this.knockbackVelocityX = (offsetX / magnitude) * speed;
+    this.knockbackVelocityY = (offsetY / magnitude) * speed;
+    this.knockbackUntil = now + durationMs;
+    this.setMaxVelocity(Math.max(this.speed, speed));
   }
 
   deactivate(): void {

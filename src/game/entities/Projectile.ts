@@ -6,8 +6,8 @@ export class Projectile extends Phaser.Physics.Arcade.Sprite {
   expiresAt = 0;
   critical = false;
 
-  constructor(scene: Phaser.Scene, texture: string) {
-    super(scene, -100, -100, texture);
+  constructor(scene: Phaser.Scene) {
+    super(scene, -100, -100, "__WHITE");
     scene.add.existing(this);
     scene.physics.add.existing(this);
     this.setActive(false).setVisible(false).setDepth(3);
@@ -27,8 +27,8 @@ export class Projectile extends Phaser.Physics.Arcade.Sprite {
     this.damage = damage;
     this.critical = critical;
     this.expiresAt = now + lifetime;
-    this.enableBody(true, x, y, true, true);
-    this.setRotation(angle).setTint(critical ? 0xffdf6e : 0x9effe1);
+    this.enableBody(true, x, y, true, false);
+    this.setVisible(false).setRotation(angle);
     this.setVelocity(
       Math.cos(angle) * speed,
       Math.sin(angle) * speed,

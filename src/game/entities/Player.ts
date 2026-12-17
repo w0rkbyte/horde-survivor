@@ -1,7 +1,8 @@
 import Phaser from "phaser";
 import { arenaConfig, gameBalance } from "../config/balance";
-import { getMovementVector, type MovementInput } from "../systems/movement";
+import { getCameraRelativeMovement, type MovementInput } from "../systems/movement";
 import { awardExperience } from "../systems/progression";
+import { getHealthAfterRestore } from "../systems/health";
 import type { PlayerClass, PlayerStats } from "../types/gameTypes";
 
 export interface PlayerInput extends MovementInput {
@@ -21,11 +22,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private dashReadyAt = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, classType: PlayerClass = "ranger") {
-    super(scene, x, y, `player-${classType}`);
+    super(scene, x, y, "__WHITE");
     scene.add.existing(this);
     scene.physics.add.existing(this);
 
-    this.setDepth(2);
+    this.setDepth(2).setVisible(false);
     this.setCircle(arenaConfig.playerRadius, 14, 14);
     this.setCollideWorldBounds(true);
     this.setDamping(true);
@@ -61,12 +62,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.stats.chainRange = config.chainRange;
     this.stats.chainJumpRange = config.chainJumpRange;
     this.health = config.health;
-    this.setTexture(`player-${classType}`);
     this.setMaxVelocity(config.speed);
   }
 
-  updateMovement(input: PlayerInput, now: number): void {
-    const direction = getMovementVector(input);
+  updateMovement(input: PlayerInput, now: number, cameraYaw = 0): void {
+    const direction = getCameraRelativeMovement(input, cameraYaw);
     if (input.dash && now >= this.dashReadyAt && (direction.x !== 0 || direction.y !== 0)) {
       this.dashUntil = now + gameBalance.player.dashDuration;
       this.dashReadyAt = now + gameBalance.player.dashCooldown;
@@ -79,20 +79,24 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.setMaxVelocity(this.stats.moveSpeed);
     if (direction.x === 0 && direction.y === 0) {
       this.setAcceleration(0, 0);
-    } else {
-      this.setAcceleration(direction.x * this.stats.moveSpeed * 8, direction.y * this.stats.moveSpeed * 8);
+      this.setVelocity(0, 0);
+      return;
     }
+    this.setAcceleration(direction.x * this.stats.moveSpeed * 8, direction.y * this.stats.moveSpeed * 8);
   }
 
   takeDamage(amount: number, now: number): boolean {
     if (now < this.invulnerableUntil || amount <= 0) return false;
     this.health = Math.max(0, this.health - Math.max(1, amount * (1 - this.stats.armor)));
     this.invulnerableUntil = now + gameBalance.player.invulnerabilityMs;
-    this.setTint(0xffd5d7);
-    this.scene.time.delayedCall(120, () => {
-      if (this.active) this.clearTint();
-    });
     return true;
+  }
+
+  restoreHealth(amount: number): number {
+    const restoredHealth = getHealthAfterRestore(this.health, this.stats.maxHealth, amount);
+    const restoredAmount = restoredHealth - this.health;
+    this.health = restoredHealth;
+    return restoredAmount;
   }
 
   addExperience(amount: number): number {

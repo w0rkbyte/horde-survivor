@@ -9,3 +9,9 @@ coverage/
 
 *.log
 *.tsbuildinfo
+
+/public/assets/KayKit_Adventurers_2.0_FREE/
+/public/assets/KayKit_Skeletons_1.1_FREE/
+/public/assets/KayKit_Forest_Nature_Pack_1.0_FREE/
+/public/assets/KayKit_Medieval_Hexagon_Pack_1.0_FREE/
+/public/assets/player-models/

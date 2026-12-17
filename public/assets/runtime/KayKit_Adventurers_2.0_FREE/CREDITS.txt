@@ -1,0 +1,7 @@
+Player character models, weapons, and animations:
+
+Kay Lousberg, KayKit Adventurers Character Pack 2.0
+https://kaylousberg.com/game-assets/characters-adventurers
+
+License: Creative Commons Zero (CC0 1.0 Universal).
+The included License.txt contains the original license and author details.

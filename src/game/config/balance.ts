@@ -11,6 +11,16 @@ export const gamePalette = {
 } as const;
 
 export const gameBalance = {
+  combat: {
+    knockbackSpeed: 260,
+    criticalKnockbackSpeed: 420,
+    knockbackDurationMs: 180,
+    criticalKnockbackDurationMs: 260,
+    hitFlashDurationMs: 120,
+    criticalHitFlashDurationMs: 190,
+    hitParticles: 8,
+    criticalHitParticles: 16,
+  },
   player: {
     health: 100,
     speed: 265,
@@ -51,6 +61,14 @@ export const gameBalance = {
     healthPerWave: 0.13,
     damagePerWave: 0.09,
     speedPerWave: 0.012,
+  },
+  pickups: {
+    heartSpawnIntervalMs: 30000,
+    heartLifetimeMs: 30000,
+    maxHearts: 2,
+    heartHealingFraction: 0.25,
+    heartMinSpawnDistance: 260,
+    heartMaxSpawnDistance: 520,
   },
   enemies: {
     zombie: { health: 52, speed: 66, damage: 9, range: 34, cooldown: 1050, reward: 8, radius: 16, color: 0x718766 },

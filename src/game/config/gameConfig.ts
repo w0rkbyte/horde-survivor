@@ -4,7 +4,7 @@ import { GameScene } from "../scenes/GameScene";
 export const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: "game-container",
-  backgroundColor: "#111218",
+  transparent: true,
   scale: {
     mode: Phaser.Scale.RESIZE,
     width: window.innerWidth,

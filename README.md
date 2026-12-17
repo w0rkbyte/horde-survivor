@@ -1,6 +1,6 @@
 # Horde Survivor
 
-An asset-free Phaser 3 arena survival game built with TypeScript and Vite. All gameplay graphics and sound effects are generated in the browser; no backend or external assets are required.
+A 3D Phaser 3 arena survival game built with TypeScript, Three.js, and Vite. Three.js renders the perspective arena, animated KayKit player and skeleton models, forest props, projectiles, and XP; Phaser Arcade Physics and its UI continue to drive gameplay. No backend or external runtime APIs are required.
 
 ## Run locally
 
@@ -11,10 +11,14 @@ npm run dev
 
 ## Controls
 
-- **WASD / arrow keys** — move
-- **Auto-attack** — attacks the nearest enemy; keep moving to survive
+- **WASD / arrow keys** — move relative to the camera; the survivor turns with movement
+- **Mouse aim + hold left click** — attack repeatedly
 - **Shift** — dash (cooldown)
+- **Mouse drag** — orbit the camera
+- **Hold both mouse buttons** — move forward
 - **Escape** — pause / resume
+
+Collect the glowing hearts in the arena to restore health.
 
 The HUD also provides pause, sound, and fullscreen controls.
 
@@ -50,8 +54,13 @@ Push to `main` to build and deploy automatically. The live game is at
 ## Structure
 
 - `src/game/config/` — arena and balance configuration
-- `src/game/scenes/` — Phaser scene and game flow
-- `src/game/entities/` — player, enemy, projectile, and XP orb
+- `src/game/scenes/` — Phaser scene, game flow, and HUD
+- `src/game/entities/` — player, enemy, projectile, XP orb, and synchronized 3D world view
 - `src/game/systems/` — movement and upgrade rules
 - `src/game/managers/` — local save and procedural audio
 - `tests/` — unit tests for movement, upgrades, and saved data
+- `public/assets/runtime/` — curated KayKit character, skeleton, forest models, animations, weapons, and CC0 licenses
+
+## Asset credits
+
+Player models, weapons, and animation clips are by **Kay Lousberg** from the [KayKit Adventurers Character Pack](https://kaylousberg.com/game-assets/characters-adventurers). Enemy models and animation clips are from the KayKit Skeletons Character Pack; forest props are from the KayKit Forest Nature Pack. All are by Kay Lousberg and licensed CC0 1.0; their license files are retained alongside the runtime assets. The full uploaded source packs stay local and are excluded from Git and production builds; only the selected runtime subset ships with the game.

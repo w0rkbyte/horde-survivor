@@ -10,9 +10,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "phaser": "^3.90.0"
+    "phaser": "^3.90.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
     "typescript": "~5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.3"
